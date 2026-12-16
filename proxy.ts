@@ -1,11 +1,14 @@
 import arcjet, { detectBot, shield } from "@arcjet/next";
-import { clerkMiddleware, createRouteMatcher } from "@clerk/nextjs/server";
-import { NextResponse } from "next/server";
+import { getSessionCookie } from "better-auth/cookies";
+import { NextRequest, NextResponse } from "next/server";
 
-const isProtectedRoute = createRouteMatcher([
-  "/workspace(.*)",
-  "/projects(.*)",
-]);
+const PROTECTED_PREFIXES = ["/workspace", "/projects"];
+
+function isProtectedRoute(pathname: string): boolean {
+  return PROTECTED_PREFIXES.some(
+    (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`)
+  );
+}
 
 // ─── Global Arcjet client ─────────────────────────────────────────────────────
 // Runs on every request. Looser than the route-level client — allows search
@@ -23,22 +26,19 @@ const aj = arcjet({
   ],
 });
 
-export default clerkMiddleware(async (auth, req) => {
+export default async function proxy(req: NextRequest) {
   const decision = await aj.protect(req);
   if (decision.isDenied()) {
     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   }
 
-  // Clerk auth guard — redirect unauthenticated users away from /workspace
-  const { userId } = await auth();
-
-  if (!userId && isProtectedRoute(req)) {
-    const { redirectToSignIn } = await auth();
-    return redirectToSignIn();
+  // Better Auth session cookie guard — redirect unauthenticated users away from protected routes
+  if (isProtectedRoute(req.nextUrl.pathname) && !getSessionCookie(req)) {
+    return NextResponse.redirect(new URL("/sign-in", req.url));
   }
 
   return NextResponse.next();
-});
+}
 
 export const config = {
   matcher: [

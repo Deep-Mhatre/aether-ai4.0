@@ -1,5 +1,5 @@
-import { auth } from "@clerk/nextjs/server";
 import { redirect } from "next/navigation";
+import { getServerSession } from "@/lib/auth";
 import { Zap } from "lucide-react";
 import { ProjectCard } from "@/components/ProjectCard";
 import Link from "next/link";
@@ -32,8 +32,8 @@ function EmptyState() {
 // ─── Page ─────────────────────────────────────────────────────────────────────
 
 export default async function ProjectsPage() {
-  const { userId } = await auth();
-  if (!userId) redirect("/");
+  const session = await getServerSession();
+  if (!session?.user) redirect("/");
 
   const projects = await getUserProjects();
 

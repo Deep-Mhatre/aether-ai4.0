@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
-import { useUser } from "@clerk/nextjs";
+import { useSession } from "@/lib/auth-client";
 import {
   ArrowUp,
   Paperclip,
@@ -52,7 +52,8 @@ export function ChatPanel({
   workspaceId,
   appTitle,
 }: ChatPanelProps) {
-  const { user } = useUser();
+  const { data: session } = useSession();
+  const user = session?.user;
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -191,16 +192,16 @@ export function ChatPanel({
                         </p>
                       </div>
                     </div>
-                    {user?.imageUrl ? (
+                    {user?.image ? (
                       // eslint-disable-next-line @next/next/no-img-element
                       <img
-                        src={user.imageUrl}
-                        alt={user.fullName ?? "You"}
+                        src={user.image}
+                        alt={user.name ?? "You"}
                         className="mt-0.5 h-6 w-6 shrink-0 rounded-full"
                       />
                     ) : (
                       <div className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-white/10 text-[10px] font-semibold text-white/50">
-                        {user?.firstName?.[0] ?? "U"}
+                        {user?.name?.[0] ?? "U"}
                       </div>
                     )}
                   </div>

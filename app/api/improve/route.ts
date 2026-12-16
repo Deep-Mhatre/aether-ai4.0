@@ -1,5 +1,5 @@
-import { auth } from "@clerk/nextjs/server";
 import { NextRequest } from "next/server";
+import { getServerSession } from "@/lib/auth";
 import { Agent, createTool } from "@cline/sdk";
 import { z } from "zod";
 import { db } from "@/lib/prisma";
@@ -15,8 +15,8 @@ function sseEvent(type: string, payload: object): string {
 // ─── Route ────────────────────────────────────────────────────────────────────
 
 export async function POST(request: NextRequest) {
-  const { userId: clerkId } = await auth();
-  if (!clerkId)
+  const session = await getServerSession();
+  if (!session?.user)
     return Response.json({ message: "Unauthorized" }, { status: 401 });
 
   const body = await request.json();
@@ -30,7 +30,7 @@ export async function POST(request: NextRequest) {
   // ── Auth + credit check ────────────────────────────────────────────────────
 
   const user = await db.user.findUnique({
-    where: { id: userId, clerkId },
+    where: { id: userId === session.user.id ? userId : "" },
     select: { id: true, credits: true, plan: true },
   });
 

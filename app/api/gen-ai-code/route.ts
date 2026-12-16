@@ -1,5 +1,5 @@
-import { auth } from "@clerk/nextjs/server";
 import { NextRequest } from "next/server";
+import { getServerSession } from "@/lib/auth";
 import { GoogleGenAI } from "@google/genai";
 import { db } from "@/lib/prisma";
 import { CREDIT_COST_PER_GENERATION } from "@/lib/constants";
@@ -120,8 +120,8 @@ function buildContents(messages: Message[], fileData: FileData | null) {
 // ─── Route ────────────────────────────────────────────────────────────────────
 
 export async function POST(request: NextRequest) {
-  const { userId: clerkId } = await auth();
-  if (!clerkId) {
+  const session = await getServerSession();
+  if (!session?.user) {
     return Response.json({ message: "Unauthorized" }, { status: 401 });
   }
 
@@ -162,7 +162,7 @@ export async function POST(request: NextRequest) {
   // }
 
   const user = await db.user.findUnique({
-    where: { id: userId, clerkId },
+    where: { id: userId === session.user.id ? userId : "" },
     select: { id: true, credits: true },
   });
 

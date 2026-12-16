@@ -1,9 +1,5 @@
-import { SignUp } from "@clerk/nextjs";
+import { SignInCard } from "@/components/SignInCard";
 
 export default function SignUpPage() {
-  return (
-    <div className="flex min-h-screen items-center justify-center">
-      <SignUp />
-    </div>
-  );
+  return <SignInCard />;
 }

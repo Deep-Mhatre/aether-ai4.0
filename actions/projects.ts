@@ -1,8 +1,8 @@
 "use server";
 
-import { auth } from "@clerk/nextjs/server";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
+import { getServerSession } from "@/lib/auth";
 import { db } from "@/lib/prisma";
 import type { ProjectSummary } from "@/types/project";
 
@@ -11,11 +11,11 @@ export type { ProjectSummary } from "@/types/project";
 // ─── Get all workspaces for the current user ──────────────────────────────────
 
 export async function getUserProjects(): Promise<ProjectSummary[]> {
-  const { userId: clerkId } = await auth();
-  if (!clerkId) redirect("/");
+  const session = await getServerSession();
+  if (!session?.user) redirect("/");
 
   const user = await db.user.findUnique({
-    where: { clerkId },
+    where: { id: session.user.id },
     select: { id: true },
   });
   if (!user) redirect("/");
@@ -55,11 +55,11 @@ export async function getUserProjects(): Promise<ProjectSummary[]> {
 // ─── Delete a workspace ───────────────────────────────────────────────────────
 
 export async function deleteProject(workspaceId: string): Promise<void> {
-  const { userId: clerkId } = await auth();
-  if (!clerkId) redirect("/");
+  const session = await getServerSession();
+  if (!session?.user) redirect("/");
 
   const user = await db.user.findUnique({
-    where: { clerkId },
+    where: { id: session.user.id },
     select: { id: true },
   });
   if (!user) redirect("/");

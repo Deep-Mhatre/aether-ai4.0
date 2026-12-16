@@ -2,8 +2,9 @@
 
 import { useState, useRef, useEffect } from "react";
 import { useRouter } from "next/navigation";
-import { useAuth, SignInButton } from "@clerk/nextjs";
-import { CheckoutButton } from "@clerk/nextjs/experimental";
+import { useSession } from "@/lib/auth-client";
+import { GoogleSignInButton } from "@/components/AuthButtons";
+import { toast } from "sonner";
 import { ArrowRight, Zap, ChevronRight, Check } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -19,7 +20,9 @@ import {
 } from "@/components/reusables";
 
 export default function LandingPage() {
-  const { isSignedIn, has } = useAuth();
+  const { data: session } = useSession();
+  const isSignedIn = Boolean(session?.user);
+  const userPlan = (session?.user as { plan?: string } | undefined)?.plan ?? "free";
   const router = useRouter();
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
@@ -128,12 +131,12 @@ export default function LandingPage() {
                   <ArrowRight className="h-3.5 w-3.5" />
                 </Button>
               ) : (
-                <SignInButton mode="modal">
+                <GoogleSignInButton>
                   <Button className="h-8 rounded-full bg-white px-5 font-semibold">
                     Generate
                     <ArrowRight className="h-3.5 w-3.5" />
                   </Button>
-                </SignInButton>
+                </GoogleSignInButton>
               )}
             </div>
           </div>
@@ -350,13 +353,7 @@ export default function LandingPage() {
               starter: 1,
               pro: 2,
             };
-            const activePlanKey = isSignedIn
-              ? has?.({ plan: "pro" })
-                ? "pro"
-                : has?.({ plan: "starter" })
-                ? "starter"
-                : "free"
-              : null;
+            const activePlanKey = isSignedIn ? userPlan : null;
 
             const isActive = isSignedIn && activePlanKey === plan.key;
             const isDowngrade =
@@ -460,7 +457,7 @@ export default function LandingPage() {
                         Default plan
                       </Button>
                     ) : (
-                      <SignInButton mode="modal">
+                      <GoogleSignInButton>
                         <Button
                           className="w-full rounded-full text-sm font-semibold border border-white/10 bg-transparent text-white/60 hover:bg-white/6 hover:text-white/90"
                           variant="ghost"
@@ -468,37 +465,26 @@ export default function LandingPage() {
                           Get started free
                           <ArrowRight className="h-3.5 w-3.5" />
                         </Button>
-                      </SignInButton>
+                      </GoogleSignInButton>
                     )
                   ) : isSignedIn ? (
-                    <CheckoutButton
-                      planId={plan.planId}
-                      planPeriod="month"
-                      checkoutProps={{
-                        appearance: {
-                          elements: {
-                            drawerRoot: {
-                              zIndex: 2000,
-                            },
-                          },
-                        },
-                      }}
+                    <Button
+                      onClick={() =>
+                        toast.info("Plan upgrades are coming soon.")
+                      }
+                      className={cn(
+                        "w-full rounded-full text-sm font-semibold transition-all",
+                        plan.featured
+                          ? "bg-blue-500 text-white hover:bg-blue-400 active:scale-95"
+                          : "border border-white/10 bg-transparent text-white/60 hover:bg-white/6 hover:text-white/90"
+                      )}
+                      variant="ghost"
                     >
-                      <Button
-                        className={cn(
-                          "w-full rounded-full text-sm font-semibold transition-all",
-                          plan.featured
-                            ? "bg-blue-500 text-white hover:bg-blue-400 active:scale-95"
-                            : "border border-white/10 bg-transparent text-white/60 hover:bg-white/6 hover:text-white/90"
-                        )}
-                        variant="ghost"
-                      >
-                        {isDowngrade ? "Downgrade" : "Get started"}
-                        <ArrowRight className="h-3.5 w-3.5" />
-                      </Button>
-                    </CheckoutButton>
+                      {isDowngrade ? "Downgrade" : "Get started"}
+                      <ArrowRight className="h-3.5 w-3.5" />
+                    </Button>
                   ) : (
-                    <SignInButton mode="modal">
+                    <GoogleSignInButton>
                       <Button
                         className={cn(
                           "w-full rounded-full text-sm font-semibold transition-all",
@@ -511,7 +497,7 @@ export default function LandingPage() {
                         Get started
                         <ArrowRight className="h-3.5 w-3.5" />
                       </Button>
-                    </SignInButton>
+                    </GoogleSignInButton>
                   )}
                 </div>
               </div>
@@ -544,7 +530,7 @@ export default function LandingPage() {
           Upgrade when you&apos;re ready.
         </p>
 
-        <SignInButton mode="modal">
+        <GoogleSignInButton>
           <Button
             size="lg"
             className="relative h-11 rounded-full bg-white px-8"
@@ -552,7 +538,7 @@ export default function LandingPage() {
             Get started free
             <ChevronRight className="h-4 w-4" />
           </Button>
-        </SignInButton>
+        </GoogleSignInButton>
       </section>
 
       <footer className="relative z-10 border-t border-white/7 py-12 mx-auto px-6 flex flex-wrap items-center justify-center text-stone-400">
