@@ -1,8 +1,7 @@
 "use client";
 
-import { useSession } from "@/lib/auth-client";
-import { GoogleSignInButton } from "@/components/AuthButtons";
-import { toast } from "sonner";
+import { useAuth, SignInButton } from "@clerk/nextjs";
+import { CheckoutButton } from "@clerk/nextjs/experimental";
 import { ArrowRight, Check } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -26,9 +25,7 @@ export function PricingModal({
   children,
   reason = "upgrade",
 }: PricingModalProps) {
-  const { data: session } = useSession();
-  const isSignedIn = Boolean(session?.user);
-  const userPlan = (session?.user as { plan?: string } | undefined)?.plan ?? "free";
+  const { isSignedIn, has } = useAuth();
 
   const title =
     reason === "credits" ? "You're out of credits" : "Upgrade your plan";
@@ -43,7 +40,13 @@ export function PricingModal({
     pro: 2,
   };
 
-  const activePlanKey = isSignedIn ? userPlan : null;
+  const activePlanKey = isSignedIn
+    ? has?.({ plan: "pro" })
+      ? "pro"
+      : has?.({ plan: "starter" })
+      ? "starter"
+      : "free"
+    : null;
 
   return (
     <Dialog>
@@ -162,7 +165,7 @@ export function PricingModal({
                         Default plan
                       </Button>
                     ) : (
-                      <GoogleSignInButton>
+                      <SignInButton mode="modal">
                         <Button
                           className="w-full rounded-full text-sm font-semibold border border-white/10 bg-transparent text-white/60 hover:bg-white/6 hover:text-white/90"
                           variant="ghost"
@@ -170,26 +173,37 @@ export function PricingModal({
                           Get started free
                           <ArrowRight className="h-3.5 w-3.5" />
                         </Button>
-                      </GoogleSignInButton>
+                      </SignInButton>
                     )
                   ) : isSignedIn ? (
-                    <Button
-                      onClick={() =>
-                        toast.info("Plan upgrades are coming soon.")
-                      }
-                      className={cn(
-                        "w-full rounded-full text-sm font-semibold transition-all",
-                        plan.featured
-                          ? "bg-blue-500 text-white hover:bg-blue-400 active:scale-95"
-                          : "border border-white/10 bg-transparent text-white/60 hover:bg-white/6 hover:text-white/90"
-                      )}
-                      variant="ghost"
+                    <CheckoutButton
+                      planId={plan.planId}
+                      planPeriod="month"
+                      checkoutProps={{
+                        appearance: {
+                          elements: {
+                            drawerRoot: {
+                              zIndex: 2000,
+                            },
+                          },
+                        },
+                      }}
                     >
-                      {isDowngrade ? "Downgrade" : "Upgrade"}
-                      <ArrowRight className="h-3.5 w-3.5" />
-                    </Button>
+                      <Button
+                        className={cn(
+                          "w-full rounded-full text-sm font-semibold transition-all",
+                          plan.featured
+                            ? "bg-blue-500 text-white hover:bg-blue-400 active:scale-95"
+                            : "border border-white/10 bg-transparent text-white/60 hover:bg-white/6 hover:text-white/90"
+                        )}
+                        variant="ghost"
+                      >
+                        {isDowngrade ? "Downgrade" : "Upgrade"}
+                        <ArrowRight className="h-3.5 w-3.5" />
+                      </Button>
+                    </CheckoutButton>
                   ) : (
-                    <GoogleSignInButton>
+                    <SignInButton mode="modal">
                       <Button
                         className={cn(
                           "w-full rounded-full text-sm font-semibold transition-all",
@@ -202,7 +216,7 @@ export function PricingModal({
                         Upgrade
                         <ArrowRight className="h-3.5 w-3.5" />
                       </Button>
-                    </GoogleSignInButton>
+                    </SignInButton>
                   )}
                 </div>
               </div>

@@ -1,5 +1,6 @@
-import { SignInCard } from "@/components/SignInCard";
+import { SignUp } from "@clerk/nextjs";
+import React from "react";
 
-export default function SignUpPage() {
-  return <SignInCard />;
+export default function Page() {
+  return <SignUp />;
 }

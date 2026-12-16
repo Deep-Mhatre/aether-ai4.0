@@ -1,14 +1,11 @@
 import arcjet, { detectBot, shield } from "@arcjet/next";
-import { getSessionCookie } from "better-auth/cookies";
-import { NextRequest, NextResponse } from "next/server";
+import { clerkMiddleware, createRouteMatcher } from "@clerk/nextjs/server";
+import { NextResponse } from "next/server";
 
-const PROTECTED_PREFIXES = ["/workspace", "/projects"];
-
-function isProtectedRoute(pathname: string): boolean {
-  return PROTECTED_PREFIXES.some(
-    (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`)
-  );
-}
+const isProtectedRoute = createRouteMatcher([
+  "/workspace(.*)",
+  "/projects(.*)",
+]);
 
 // ─── Global Arcjet client ─────────────────────────────────────────────────────
 // Runs on every request. Looser than the route-level client — allows search
@@ -26,25 +23,22 @@ const aj = arcjet({
   ],
 });
 
-export default async function proxy(req: NextRequest) {
-  const { pathname } = req.nextUrl;
-
-  // Skip Arcjet bot detection on Better Auth API routes so OAuth callbacks
-  // and Better Auth Dashboard verification requests are not blocked.
-  if (!pathname.startsWith("/api/auth")) {
-    const decision = await aj.protect(req);
-    if (decision.isDenied()) {
-      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
-    }
+export default clerkMiddleware(async (auth, req) => {
+  const decision = await aj.protect(req);
+  if (decision.isDenied()) {
+    return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   }
 
-  // Better Auth session cookie guard — redirect unauthenticated users away from protected routes
-  if (isProtectedRoute(pathname) && !getSessionCookie(req)) {
-    return NextResponse.redirect(new URL("/sign-in", req.url));
+  // Clerk auth guard — redirect unauthenticated users away from /workspace
+  const { userId } = await auth();
+
+  if (!userId && isProtectedRoute(req)) {
+    const { redirectToSignIn } = await auth();
+    return redirectToSignIn();
   }
 
   return NextResponse.next();
-}
+});
 
 export const config = {
   matcher: [
