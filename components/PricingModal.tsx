@@ -1,7 +1,10 @@
 "use client";
 
-import { useAuth, SignInButton } from "@clerk/nextjs";
-import { CheckoutButton } from "@clerk/nextjs/experimental";
+import { useEffect, useState } from "react";
+import { useSession } from "@/lib/auth/client";
+import { getCachedUserPlan } from "@/lib/user-plan";
+import { GoogleSignInButton } from "@/components/AuthButtons";
+import { toast } from "sonner";
 import { ArrowRight, Check } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -25,7 +28,43 @@ export function PricingModal({
   children,
   reason = "upgrade",
 }: PricingModalProps) {
-  const { isSignedIn, has } = useAuth();
+  const { data: session } = useSession();
+  const isSignedIn = Boolean(session?.user);
+  const [userPlan, setUserPlan] = useState<string>("free");
+  const [checkoutPlan, setCheckoutPlan] = useState<string | null>(null);
+
+  const handleCheckout = async (planKey: string) => {
+    if (checkoutPlan) return;
+    setCheckoutPlan(planKey);
+    try {
+      const res = await fetch("/api/checkout", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ planKey }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data?.url) {
+        toast.error(data?.message ?? "Failed to start checkout.");
+        return;
+      }
+      window.location.assign(data.url);
+    } catch {
+      toast.error("Failed to start checkout.");
+    } finally {
+      setCheckoutPlan(null);
+    }
+  };
+
+  useEffect(() => {
+    if (!isSignedIn) return;
+    let active = true;
+    getCachedUserPlan().then((plan) => {
+      if (active) setUserPlan(plan);
+    });
+    return () => {
+      active = false;
+    };
+  }, [isSignedIn]);
 
   const title =
     reason === "credits" ? "You're out of credits" : "Upgrade your plan";
@@ -40,13 +79,7 @@ export function PricingModal({
     pro: 2,
   };
 
-  const activePlanKey = isSignedIn
-    ? has?.({ plan: "pro" })
-      ? "pro"
-      : has?.({ plan: "starter" })
-      ? "starter"
-      : "free"
-    : null;
+  const activePlanKey = isSignedIn ? userPlan : null;
 
   return (
     <Dialog>
@@ -165,7 +198,7 @@ export function PricingModal({
                         Default plan
                       </Button>
                     ) : (
-                      <SignInButton mode="modal">
+                      <GoogleSignInButton>
                         <Button
                           className="w-full rounded-full text-sm font-semibold border border-white/10 bg-transparent text-white/60 hover:bg-white/6 hover:text-white/90"
                           variant="ghost"
@@ -173,37 +206,29 @@ export function PricingModal({
                           Get started free
                           <ArrowRight className="h-3.5 w-3.5" />
                         </Button>
-                      </SignInButton>
+                      </GoogleSignInButton>
                     )
                   ) : isSignedIn ? (
-                    <CheckoutButton
-                      planId={plan.planId}
-                      planPeriod="month"
-                      checkoutProps={{
-                        appearance: {
-                          elements: {
-                            drawerRoot: {
-                              zIndex: 2000,
-                            },
-                          },
-                        },
-                      }}
+                    <Button
+                      onClick={() => handleCheckout(plan.key)}
+                      disabled={checkoutPlan === plan.key}
+                      className={cn(
+                        "w-full rounded-full text-sm font-semibold transition-all",
+                        plan.featured
+                          ? "bg-blue-500 text-white hover:bg-blue-400 active:scale-95"
+                          : "border border-white/10 bg-transparent text-white/60 hover:bg-white/6 hover:text-white/90"
+                      )}
+                      variant="ghost"
                     >
-                      <Button
-                        className={cn(
-                          "w-full rounded-full text-sm font-semibold transition-all",
-                          plan.featured
-                            ? "bg-blue-500 text-white hover:bg-blue-400 active:scale-95"
-                            : "border border-white/10 bg-transparent text-white/60 hover:bg-white/6 hover:text-white/90"
-                        )}
-                        variant="ghost"
-                      >
-                        {isDowngrade ? "Downgrade" : "Upgrade"}
-                        <ArrowRight className="h-3.5 w-3.5" />
-                      </Button>
-                    </CheckoutButton>
+                      {checkoutPlan === plan.key
+                        ? "Redirecting..."
+                        : isDowngrade
+                        ? "Downgrade"
+                        : "Upgrade"}
+                      <ArrowRight className="h-3.5 w-3.5" />
+                    </Button>
                   ) : (
-                    <SignInButton mode="modal">
+                    <GoogleSignInButton>
                       <Button
                         className={cn(
                           "w-full rounded-full text-sm font-semibold transition-all",
@@ -216,7 +241,7 @@ export function PricingModal({
                         Upgrade
                         <ArrowRight className="h-3.5 w-3.5" />
                       </Button>
-                    </SignInButton>
+                    </GoogleSignInButton>
                   )}
                 </div>
               </div>

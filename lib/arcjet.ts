@@ -1,42 +1,28 @@
 import arcjet, {
   tokenBucket,
   detectPromptInjection,
-  sensitiveInfo,
 } from "@arcjet/next";
 
-// Route-level Arcjet client for /api/gen-ai-code only.
-// shield + detectBot handled globally in proxy.ts,
-// Characteristics: "userId" means each Clerk user gets their own token bucket,
-// so corporate offices / VPNs sharing an IP don't share rate limits.
+// Route-level Arcjet client for AI generation routes (/api/gen-ai-code, /api/improve).
+// shield + detectBot are handled globally in proxy.ts.
+// Characteristics: "userId" isolates rate limits per authenticated user.
 
 export const aj = arcjet({
   key: process.env.ARCJET_KEY!,
   characteristics: ["userId"],
   rules: [
-    // ── Per-user rate limit ────────────────────────────────────────────────
-    // Token bucket: 5 generations per 60 seconds per user.
-    // Each call to aj.protect() costs `requested` tokens (we pass 1).
-    // Adjust refillRate / capacity for your plans as needed.
+    // Per-user rate limit: allows bursts up to 10 requests, refilling 6/min
     tokenBucket({
       mode: "LIVE",
-      refillRate: 5, // refill 5 tokens every...
-      interval: 60, // ...60 seconds
-      capacity: 5, // max burst = 5
+      refillRate: 6,
+      interval: 60,
+      capacity: 10,
     }),
 
-    // ── Prompt injection detection ─────────────────────────────────────────
-    // Blocks jailbreak attempts before they hit Gemini.
-    // Arcjet inspects the request body automatically — no extra params needed.
+    // DRY_RUN avoids false positives on normal design prompts / pasted code errors
+    // while still logging detections for observability.
     detectPromptInjection({
-      mode: "LIVE",
+      mode: "DRY_RUN",
     }),
-
-    // ── Sensitive information ──────────────────────────────────────────────
-    // Prevents users from accidentally leaking secrets into Gemini prompts
-    // e.g. pasting a .env file with DB credentials or API keys.
-    // sensitiveInfo({
-    //   mode: "LIVE",
-    //   deny: ["CREDIT_CARD_NUMBER", "API_KEY", "AWS_SECRET_KEY"],
-    // }),
   ],
 });

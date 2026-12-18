@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
-import { useUser } from "@clerk/nextjs";
+import { useSession } from "@/lib/auth/client";
 import {
   ArrowUp,
   Paperclip,
@@ -10,20 +10,37 @@ import {
   Sparkles,
   Wand2,
   Square,
+  RotateCcw,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import ReactMarkdown from "react-markdown";
 import { Button } from "@/components/ui/button";
 import { PricingModal } from "@/components/PricingModal";
-import type { Message, StatusStep } from "@/types/workspace";
-import { createClient } from "@supabase/supabase-js";
+import {
+  CREDIT_COSTS,
+  STYLE_PRESETS,
+  type BuildQuality,
+  type GenerationMode,
+} from "@/lib/constants";
+import type { FileData, Message, StatusStep } from "@/types/workspace";
 import { BlueTitle } from "./reusables";
 import Image from "next/image";
 
-const supabase = createClient(
-  process.env.NEXT_PUBLIC_SUPABASE_URL!,
-  process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
-);
+async function fileToCompressedDataUrl(file: File): Promise<string> {
+  const bitmap = await createImageBitmap(file);
+  const maxDim = 896;
+  const scale = Math.min(1, maxDim / Math.max(bitmap.width, bitmap.height));
+  const width = Math.max(1, Math.round(bitmap.width * scale));
+  const height = Math.max(1, Math.round(bitmap.height * scale));
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) throw new Error("Canvas context unavailable");
+  ctx.drawImage(bitmap, 0, 0, width, height);
+  bitmap.close();
+  return canvas.toDataURL("image/jpeg", 0.78);
+}
 
 interface ChatPanelProps {
   messages: Message[];
@@ -31,9 +48,16 @@ interface ChatPanelProps {
   isImproving: boolean;
   statusLog: StatusStep[];
   credits: number;
+  hasExistingApp: boolean;
   initialPrompt: string | null;
-  onGenerate: (prompt: string, imageUrl?: string) => Promise<void>;
+  onGenerate: (
+    prompt: string,
+    imageUrl?: string,
+    mode?: GenerationMode,
+    quality?: BuildQuality
+  ) => Promise<void>;
   onStop: () => void;
+  onRestoreVersion?: (fileData: FileData) => void;
   userId: string;
   workspaceId: string | null;
   appTitle: string | null;
@@ -45,24 +69,35 @@ export function ChatPanel({
   isImproving,
   statusLog,
   credits,
+  hasExistingApp,
   initialPrompt,
   onGenerate,
   onStop,
-  userId,
-  workspaceId,
+  onRestoreVersion,
   appTitle,
 }: ChatPanelProps) {
-  const { user } = useUser();
+  const { data: session } = useSession();
+  const user = session?.user;
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
   const [input, setInput] = useState("");
+  const [selectedPreset, setSelectedPreset] = useState<string | null>(null);
+  const [buildQuality, setBuildQuality] = useState<BuildQuality>(() =>
+    credits >= CREDIT_COSTS.deep ? "deep" : "standard"
+  );
   const [pendingImageUrl, setPendingImageUrl] = useState<string | null>(null);
   const [isUploading, setIsUploading] = useState(false);
 
   const hasAutoSubmittedRef = useRef(false);
-  const noCredits = credits <= 0;
+  const nextActionCost = hasExistingApp
+    ? CREDIT_COSTS.edit
+    : buildQuality === "deep"
+    ? CREDIT_COSTS.deep
+    : CREDIT_COSTS.new;
+  const noCredits = credits < nextActionCost;
+  const isLowCredits = !noCredits && credits <= 20;
 
   // The last message is the live-streaming assistant placeholder during improve
   const lastMsg = messages[messages.length - 1];
@@ -94,9 +129,19 @@ export function ChatPanel({
   const handleSubmit = async () => {
     const trimmed = input.trim();
     if (!trimmed || isGenerating || isImproving || noCredits) return;
+    const presetObj = STYLE_PRESETS.find((p) => p.key === selectedPreset);
+    const finalPrompt = presetObj
+      ? `${trimmed}\n\n[Design style: ${presetObj.label} — ${presetObj.hint}]`
+      : trimmed;
     setInput("");
+    setSelectedPreset(null);
     setPendingImageUrl(null);
-    await onGenerate(trimmed, pendingImageUrl ?? undefined);
+    await onGenerate(
+      finalPrompt,
+      pendingImageUrl ?? undefined,
+      undefined,
+      hasExistingApp ? "standard" : buildQuality
+    );
   };
 
   const handleKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -111,16 +156,8 @@ export function ChatPanel({
     if (!file || !file.type.startsWith("image/")) return;
     setIsUploading(true);
     try {
-      const ext = file.name.split(".").pop();
-      const path = `${userId}/${workspaceId ?? "new"}/${Date.now()}.${ext}`;
-      const { error } = await supabase.storage
-        .from("workspace-images")
-        .upload(path, file, { upsert: true });
-      if (error) throw error;
-      const { data } = supabase.storage
-        .from("workspace-images")
-        .getPublicUrl(path);
-      setPendingImageUrl(data.publicUrl);
+      const dataUrl = await fileToCompressedDataUrl(file);
+      setPendingImageUrl(dataUrl);
     } catch {
       // silent
     } finally {
@@ -133,24 +170,23 @@ export function ChatPanel({
     input.trim().length > 0 && !isGenerating && !isImproving && !noCredits;
 
   return (
-    <div className="flex w-[320px] shrink-0 flex-col bg-[#0d0d0d]">
+    <div className="flex w-full md:w-[320px] shrink-0 flex-col bg-[#0d0d0d] flex-1 md:flex-initial">
       {/* Header */}
-      <div className="flex items-center justify-between border-b border-white/6 px-2 py-3">
-        <BlueTitle>{appTitle}</BlueTitle>
-        <PricingModal reason={noCredits ? "credits" : "upgrade"}>
-          <span
-            className={cn(
-              "rounded-full px-2 py-0.5 text-[11px] transition-colors",
-              noCredits
-                ? "bg-red-500/15 text-red-400/80 hover:bg-red-500/25"
-                : "bg-white/6 text-white/30 hover:bg-white/10 hover:text-white/50"
-            )}
-          >
-            {noCredits
-              ? "No credits · Upgrade"
-              : `${credits} credit${credits !== 1 ? "s" : ""}`}
-          </span>
-        </PricingModal>
+      <div className="flex items-center justify-between border-b border-white/6 px-3 py-3">
+        <BlueTitle>{appTitle || "New Workspace"}</BlueTitle>
+        {noCredits ? (
+          <PricingModal reason="credits">
+            <span className="rounded-full bg-red-500/15 px-2.5 py-0.5 text-[11px] font-medium text-red-400/80 transition-colors hover:bg-red-500/25">
+              Low credits ({credits}) · Upgrade
+            </span>
+          </PricingModal>
+        ) : isLowCredits ? (
+          <PricingModal reason="upgrade">
+            <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-[11px] font-medium text-amber-300/80 transition-colors hover:bg-amber-500/25">
+              {credits} cr left
+            </span>
+          </PricingModal>
+        ) : null}
       </div>
 
       {/* Messages */}
@@ -191,27 +227,27 @@ export function ChatPanel({
                         </p>
                       </div>
                     </div>
-                    {user?.imageUrl ? (
+                    {user?.image ? (
                       // eslint-disable-next-line @next/next/no-img-element
                       <img
-                        src={user.imageUrl}
-                        alt={user.fullName ?? "You"}
+                        src={user.image}
+                        alt={user.name ?? "You"}
                         className="mt-0.5 h-6 w-6 shrink-0 rounded-full"
                       />
                     ) : (
                       <div className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-white/10 text-[10px] font-semibold text-white/50">
-                        {user?.firstName?.[0] ?? "U"}
+                        {user?.name?.[0] ?? "U"}
                       </div>
                     )}
                   </div>
                 ) : (
                   <div className="flex items-start gap-2">
                     <Image
-                      src="/logo-short.jpeg"
-                      alt="Forge"
-                      width={24}
-                      height={24}
-                      className="mt-0.5 h-6 w-6 shrink-0 rounded-md"
+                      src="/ai-bot.svg"
+                      alt="Aether AI Bot"
+                      width={26}
+                      height={26}
+                      className="mt-0.5 h-6.5 w-6.5 shrink-0 rounded-lg"
                     />
                     <div className="min-w-0 rounded-2xl rounded-tl-sm bg-white/5 px-3.5 py-2.5">
                       {isLiveStream && !msg.content ? (
@@ -239,8 +275,20 @@ export function ChatPanel({
                         </div>
                       ) : (
                         // Normal completed assistant message
-                        <div className="prose prose-sm prose-invert max-w-none wrap-break-word text-[13px] leading-relaxed text-white/70 [&_code]:rounded [&_code]:bg-white/10 [&_code]:px-1 [&_code]:py-0.5 [&_code]:text-blue-300/80 [&_code]:text-xs [&_code]:break-all [&_li]:my-0.5 [&_p]:my-1 [&_pre]:overflow-x-auto! [&_pre]:whitespace-pre-wrap! [&_ul]:my-1">
-                          <ReactMarkdown>{msg.content}</ReactMarkdown>
+                        <div>
+                          <div className="prose prose-sm prose-invert max-w-none wrap-break-word text-[13px] leading-relaxed text-white/70 [&_code]:rounded [&_code]:bg-white/10 [&_code]:px-1 [&_code]:py-0.5 [&_code]:text-blue-300/80 [&_code]:text-xs [&_code]:break-all [&_li]:my-0.5 [&_p]:my-1 [&_pre]:overflow-x-auto! [&_pre]:whitespace-pre-wrap! [&_ul]:my-1">
+                            <ReactMarkdown>{msg.content}</ReactMarkdown>
+                          </div>
+                          {msg.fileData && onRestoreVersion && (
+                            <button
+                              type="button"
+                              onClick={() => onRestoreVersion(msg.fileData!)}
+                              className="mt-2 inline-flex items-center gap-1 rounded-md border border-white/10 bg-white/4 px-2 py-1 text-[11px] text-white/45 transition-colors hover:bg-white/10 hover:text-white/80"
+                            >
+                              <RotateCcw className="h-3 w-3" />
+                              Restore version
+                            </button>
+                          )}
                         </div>
                       )}
                     </div>
@@ -254,11 +302,11 @@ export function ChatPanel({
           {isGenerating && (
             <div className="flex items-start gap-2">
               <Image
-                src="/logo-short.jpeg"
-                alt="Forge"
-                width={24}
-                height={24}
-                className="mt-0.5 h-6 w-6 shrink-0 rounded-md"
+                src="/ai-bot.svg"
+                alt="Aether AI Bot"
+                width={26}
+                height={26}
+                className="mt-0.5 h-6.5 w-6.5 shrink-0 rounded-lg"
               />
               <div className="rounded-2xl rounded-tl-sm bg-white/5 px-3.5 py-3">
                 <div className="space-y-2">
@@ -306,7 +354,7 @@ export function ChatPanel({
       {noCredits && (
         <div className="mx-3 mb-2 rounded-xl border border-red-500/15 bg-red-950/40 px-4 py-3">
           <p className="mb-2 text-[12px] font-medium text-red-400/80">
-            You&apos;ve used all your credits
+            Need {nextActionCost} credits ({credits} remaining)
           </p>
           <PricingModal reason="credits">
             <span className="inline-flex h-8 items-center gap-1.5 rounded-full text-xs active:scale-95 cursor-pointer bg-white text-black px-3">
@@ -319,6 +367,61 @@ export function ChatPanel({
 
       {/* Input */}
       <div className="border-t border-white/6 p-3">
+        {/* Build quality toggle + style preset chips — shown before the first build */}
+        {!hasExistingApp && !isGenerating && (
+          <div className="mb-2 space-y-2">
+            <div className="grid grid-cols-2 gap-1 rounded-lg border border-white/8 bg-white/3 p-0.5">
+              <button
+                type="button"
+                onClick={() => setBuildQuality("deep")}
+                className={cn(
+                  "flex items-center justify-center gap-1 rounded-md py-1 text-[11px] font-medium transition-colors",
+                  buildQuality === "deep"
+                    ? "bg-blue-500/20 text-blue-300 shadow-sm"
+                    : "text-white/45 hover:text-white/75"
+                )}
+              >
+                <Sparkles className="h-3 w-3" />
+                Deep · 21st.dev ({CREDIT_COSTS.deep}cr)
+              </button>
+              <button
+                type="button"
+                onClick={() => setBuildQuality("standard")}
+                className={cn(
+                  "flex items-center justify-center gap-1 rounded-md py-1 text-[11px] font-medium transition-colors",
+                  buildQuality === "standard"
+                    ? "bg-white/12 text-white"
+                    : "text-white/45 hover:text-white/75"
+                )}
+              >
+                Fast ({CREDIT_COSTS.new}cr)
+              </button>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              {STYLE_PRESETS.map((preset) => {
+                const active = selectedPreset === preset.key;
+                return (
+                  <button
+                    key={preset.key}
+                    type="button"
+                    onClick={() =>
+                      setSelectedPreset(active ? null : preset.key)
+                    }
+                    className={cn(
+                      "rounded-full border px-2.5 py-0.5 text-[11px] transition-colors",
+                      active
+                        ? "border-blue-400/60 bg-blue-500/15 text-blue-300"
+                        : "border-white/8 bg-white/3 text-white/45 hover:border-white/15 hover:text-white/75"
+                    )}
+                  >
+                    {preset.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
         {pendingImageUrl && (
           <div className="relative mb-2 w-fit">
             {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -347,6 +450,8 @@ export function ChatPanel({
           )}
         >
           <textarea
+            id="chat-prompt"
+            name="chatPrompt"
             ref={textareaRef}
             value={input}
             onChange={(e) => setInput(e.target.value)}
@@ -382,6 +487,8 @@ export function ChatPanel({
             </Button>
 
             <input
+              id="chat-image-upload"
+              name="chatImage"
               ref={fileRef}
               type="file"
               accept="image/*"
@@ -389,34 +496,50 @@ export function ChatPanel({
               onChange={handleFileChange}
             />
 
-            {/* Stop button — shown while generating or improving */}
-            {isGenerating || isImproving ? (
-              <Button
-                size="icon"
-                onClick={onStop}
-                className="h-7 w-7 rounded-lg bg-white/10 text-white/60 hover:bg-white/20 hover:text-white active:scale-95 transition-all"
-              >
-                <Square className="h-3 w-3 fill-current" />
-              </Button>
-            ) : (
-              <Button
-                size="icon"
-                onClick={handleSubmit}
-                disabled={!canSubmit}
-                className={cn(
-                  "h-7 w-7 rounded-lg transition-all",
-                  canSubmit
-                    ? "bg-white text-black hover:bg-white/90 active:scale-95"
-                    : "bg-white/8 text-white/20 shadow-none"
-                )}
-              >
-                <ArrowUp className="h-3.5 w-3.5" />
-              </Button>
-            )}
+            {/* Right side: credit cost badge + send/stop */}
+            <div className="flex items-center gap-2">
+              {!isGenerating && !isImproving && (
+                <span
+                  title={
+                    hasExistingApp
+                      ? `Follow-up edits cost ${nextActionCost} credits`
+                      : `New site builds cost ${nextActionCost} credits`
+                  }
+                  className="text-[10px] font-medium text-white/35"
+                >
+                  {nextActionCost} cr
+                </span>
+              )}
+
+              {/* Stop button — shown while generating or improving */}
+              {isGenerating || isImproving ? (
+                <Button
+                  size="icon"
+                  onClick={onStop}
+                  className="h-7 w-7 rounded-lg bg-white/10 text-white/60 hover:bg-white/20 hover:text-white active:scale-95 transition-all"
+                >
+                  <Square className="h-3 w-3 fill-current" />
+                </Button>
+              ) : (
+                <Button
+                  size="icon"
+                  onClick={handleSubmit}
+                  disabled={!canSubmit}
+                  className={cn(
+                    "h-7 w-7 rounded-lg transition-all",
+                    canSubmit
+                      ? "bg-white text-black hover:bg-white/90 active:scale-95"
+                      : "bg-white/8 text-white/20 shadow-none"
+                  )}
+                >
+                  <ArrowUp className="h-3.5 w-3.5" />
+                </Button>
+              )}
+            </div>
           </div>
         </div>
 
-        <p className="mt-1.5 text-center text-[10px] text-white/15">
+        <p className="mt-1.5 pb-1 text-center text-[10px] text-white/25">
           {isGenerating || isImproving
             ? "Click ■ to stop generation"
             : "⏎ to send · Shift+⏎ for new line"}

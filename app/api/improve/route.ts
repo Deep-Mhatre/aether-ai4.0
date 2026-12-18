@@ -1,10 +1,35 @@
-import { auth } from "@clerk/nextjs/server";
 import { NextRequest } from "next/server";
+import { auth } from "@/lib/auth/server";
 import { Agent, createTool } from "@cline/sdk";
 import { z } from "zod";
 import { db } from "@/lib/prisma";
-import { CREDIT_COST_PER_GENERATION } from "@/lib/constants";
+import { BASE_DEPENDENCIES, CREDIT_COSTS } from "@/lib/constants";
+import {
+  InsufficientCreditsError,
+  saveWorkspaceAndChargeCredits,
+} from "@/lib/credits";
+import { aj } from "@/lib/arcjet";
+import { summarizeAssetsFileForContext } from "@/lib/references/assets";
 import type { FileData } from "@/types/workspace";
+
+const ALLOWED_PACKAGES = [
+  "react",
+  "react-dom",
+  "tailwindcss (CDN)",
+  ...Object.keys(BASE_DEPENDENCIES),
+].join(", ");
+
+const SAFE_PATH_REGEX = /^\/[a-zA-Z0-9/_.-]+\.(js|jsx|css|json)$/;
+
+function normalizeSafePath(rawPath: string): string | null {
+  const cleaned = rawPath.trim().startsWith("/")
+    ? rawPath.trim()
+    : `/${rawPath.trim()}`;
+  if (cleaned.includes("..") || !SAFE_PATH_REGEX.test(cleaned)) {
+    return null;
+  }
+  return cleaned;
+}
 
 // ─── SSE helper ───────────────────────────────────────────────────────────────
 
@@ -15,37 +40,72 @@ function sseEvent(type: string, payload: object): string {
 // ─── Route ────────────────────────────────────────────────────────────────────
 
 export async function POST(request: NextRequest) {
-  const { userId: clerkId } = await auth();
-  if (!clerkId)
+  const { data: session } = await auth.getSession();
+  if (!session?.user) {
     return Response.json({ message: "Unauthorized" }, { status: 401 });
+  }
 
   const body = await request.json();
   const { userId, workspaceId, userRequest, fileData } = body as {
     userId: string;
     workspaceId: string;
-    userRequest: string; // what the user wants improved
+    userRequest: string;
     fileData: FileData;
   };
 
-  // ── Auth + credit check ────────────────────────────────────────────────────
+  if (!userRequest?.trim() || !workspaceId || !fileData?.files) {
+    return Response.json({ message: "Invalid improve request" }, { status: 400 });
+  }
 
+  // ── Arcjet rate limit ───────────────────────────────────────────────────────
+  const arcjetReq = new Request(request.url, {
+    method: request.method,
+    headers: {
+      "content-type": "application/json",
+      "user-agent": request.headers.get("user-agent") ?? "",
+      "x-forwarded-for": request.headers.get("x-forwarded-for") ?? "",
+    },
+    body: JSON.stringify({ prompt: userRequest.slice(0, 4000) }),
+  });
+
+  const decision = await aj.protect(arcjetReq, {
+    requested: 1,
+    userId: session.user.id,
+    detectPromptInjectionMessage: userRequest.slice(0, 4000),
+  });
+
+  if (decision.isDenied()) {
+    return Response.json(
+      { message: "Too many requests. Please slow down." },
+      { status: 429 }
+    );
+  }
+
+  // ── Auth + plan + credit check ─────────────────────────────────────────────
   const user = await db.user.findUnique({
-    where: { id: userId, clerkId },
+    where: { id: userId, authId: session.user.id },
     select: { id: true, credits: true, plan: true },
   });
 
-  if (!user)
+  if (!user) {
     return Response.json({ message: "User not found" }, { status: 404 });
+  }
 
-  // Pro-only gate
-  if (user.plan !== "pro")
+  if (user.plan !== "pro") {
     return Response.json({ message: "Upgrade required" }, { status: 403 });
+  }
 
-  if (user.credits < CREDIT_COST_PER_GENERATION)
-    return Response.json({ message: "Insufficient credits" }, { status: 402 });
+  const improveCost = CREDIT_COSTS.improve;
+  if (user.credits < improveCost) {
+    return Response.json(
+      {
+        message: `Insufficient credits. Pro Agent requires ${improveCost} credits (you have ${user.credits}).`,
+      },
+      { status: 402 }
+    );
+  }
 
   // ── Build the agent ────────────────────────────────────────────────────────
-
   const encoder = new TextEncoder();
 
   const stream = new ReadableStream({
@@ -53,42 +113,36 @@ export async function POST(request: NextRequest) {
       const enqueue = (chunk: string) =>
         controller.enqueue(encoder.encode(chunk));
 
-      // Accumulate file patches as the agent calls update_file
       const patchedFiles: Record<string, { code: string }> = {
         ...fileData.files,
       };
+      let updatedCount = 0;
       let finalSummary = "";
-
-      // ── Tool 1: update_file ──────────────────────────────────────────────
-      // The agent calls this once per file it wants to change.
-      // We immediately emit a file_patch SSE event so Sandpack
-      // updates live in the browser as each file is patched.
 
       const updateFileTool = createTool({
         name: "update_file",
         description:
-          "Update or rewrite a file in the React sandbox. Call once per file you need to change.",
+          "Update or create a file in the React sandbox. Call once per file you need to change.",
         inputSchema: z.object({
           path: z
             .string()
-            .describe("File path exactly as it appears, e.g. /App.js"),
+            .describe("File path starting with /, e.g. /App.js or /components/Hero.js"),
           code: z.string().describe("Complete new contents of the file"),
           reason: z
             .string()
             .describe("One sentence explaining what you changed and why"),
         }),
-        async execute({ path, code, reason }) {
-          patchedFiles[path] = { code };
-          // Emit live patch — client applies it to Sandpack immediately
-          enqueue(sseEvent("file_patch", { path, code, reason }));
-          return `Updated ${path}: ${reason}`;
+        async execute({ path: rawPath, code, reason }) {
+          const safePath = normalizeSafePath(rawPath);
+          if (!safePath || safePath === "/assets.js") {
+            return `Rejected file path "${rawPath}". Paths must start with /, end with .js/.jsx/.css/.json, and cannot overwrite /assets.js.`;
+          }
+          patchedFiles[safePath] = { code };
+          updatedCount += 1;
+          enqueue(sseEvent("file_patch", { path: safePath, code, reason }));
+          return `Updated ${safePath}: ${reason}`;
         },
       });
-
-      // ── Tool 2: done_improving ───────────────────────────────────────────
-      // Agent calls this when all files are updated.
-      // lifecycle.completesRun: true tells the Cline SDK loop to stop
-      // immediately after this tool runs instead of continuing iterations.
 
       const doneImprovingTool = createTool({
         name: "done_improving",
@@ -108,42 +162,42 @@ export async function POST(request: NextRequest) {
         },
       });
 
-      // ── Serialize current files for context ──────────────────────────────
-      // We give the agent all current files as context in the system prompt
-      // so it knows exactly what it's working with.
-
       const fileContext = Object.entries(fileData.files)
-        .map(([path, { code }]) => `// ${path}\n${code}`)
-        .join("\n\n---\n\n");
+        .map(([filePath, { code }]) => {
+          const safeCode =
+            filePath === "/assets.js"
+              ? summarizeAssetsFileForContext(code)
+              : code;
+          return `<aether_file path="${filePath}">\n${safeCode}\n</aether_file>`;
+        })
+        .join("\n\n");
 
       const agent = new Agent({
         providerId: "gemini",
-        modelId: "gemini-3.5-flash",
+        modelId: process.env.GEMINI_MODEL_PRO || "gemini-3.5-flash",
         apiKey: process.env.GEMINI_API_KEY!,
-        maxIterations: 8,
-        systemPrompt: `You are an expert React developer improving a live browser preview app.
+        maxIterations: 5,
+        systemPrompt: `You are a senior React engineer and UI designer improving a live browser preview app.
 
-The app uses React (functional components), Tailwind CSS for styling, and runs in Sandpack.
-You CANNOT use TypeScript, CSS modules, or real npm install — only what's already available.
-Available packages: react, react-dom, tailwindcss (CDN), lucide-react, recharts, react-router-dom, framer-motion, date-fns, zod, react-hook-form.
+The app uses React (functional components, plain JS/JSX — NO TypeScript), Tailwind CSS (CDN), and runs in Sandpack.
+Available packages: ${ALLOWED_PACKAGES}.
 
-Here are the current files:
+Current project files:
 
 ${fileContext}
 
 WORKFLOW:
 1. Understand what the user wants improved.
-2. Identify which files need to change.
-3. Call update_file for each file that needs changes (always include the COMPLETE file, not just the diff).
-4. Once all files are updated, call done_improving with a short summary.
+2. Identify ONLY the files that need to change.
+3. Call update_file for each changed/new file with COMPLETE file contents (never partial snippets).
+4. Once done, call done_improving with a concise summary.
 
 RULES:
-- Always write complete file contents — never partial snippets.
-- Keep all existing functionality unless asked to remove it.
-- The entry point is always /App.js with a default export.
-- All imports must reference files you've updated or packages in the available list above.`,
+- Keep layouts mobile-first and fully responsive (375px / 768px / 1280px, no fixed pixel widths, no horizontal scroll).
+- Preserve all existing working functionality unless asked to remove it.
+- /App.js is the entry point and must have a default export.
+- Every import must reference an existing/updated file or an allowed package above.`,
         tools: [updateFileTool, doneImprovingTool],
-        // Auto-approve both tools — no human-in-the-loop needed in this context
         toolPolicies: {
           update_file: { autoApprove: true },
           done_improving: { autoApprove: true },
@@ -151,24 +205,18 @@ RULES:
       });
 
       try {
-        // ── Stream agent reasoning to chat panel ─────────────────────────
-        // assistant-text-delta fires as the agent types its reasoning.
-        // We emit these as "thinking" events — shown in the chat panel
-        // as a live streaming message so users see the agent working.
-
         agent.subscribe((event) => {
           if (event.type === "assistant-text-delta" && event.text) {
             enqueue(sseEvent("thinking", { text: event.text }));
           }
 
-          // This fires reliably every time a tool is called
           if (event.type === "tool-started") {
             const name = event.toolCall?.toolName;
             if (name === "update_file") {
-              const path =
+              const filePath =
                 (event.toolCall?.input as { path?: string })?.path ?? "a file";
               enqueue(
-                sseEvent("thinking", { text: `\n\nUpdating \`${path}\`…` })
+                sseEvent("thinking", { text: `\n\nUpdating \`${filePath}\`…` })
               );
             } else if (name === "done_improving") {
               enqueue(
@@ -178,8 +226,7 @@ RULES:
           }
         });
 
-        // ── Run the agent ─────────────────────────────────────────────────
-        enqueue(sseEvent("status", { message: "Cline agent starting…" }));
+        enqueue(sseEvent("status", { message: "Aether Pro Agent starting…" }));
 
         const result = await agent.run(userRequest);
 
@@ -187,7 +234,11 @@ RULES:
           throw new Error(result.error?.message ?? "Agent run failed");
         }
 
-        // ── Deduct credit + save to DB ────────────────────────────────────
+        if (updatedCount === 0) {
+          throw new Error(
+            "Agent completed without modifying any files. No credits were charged."
+          );
+        }
 
         const newFileData: FileData = {
           files: patchedFiles,
@@ -195,40 +246,41 @@ RULES:
           title: fileData.title,
         };
 
-        await db.$transaction([
-          db.workspace.update({
-            where: { id: workspaceId, userId },
-            data: { fileData: newFileData as never },
-          }),
-          db.user.update({
-            where: { id: userId },
-            data: { credits: { decrement: CREDIT_COST_PER_GENERATION } },
-          }),
-        ]);
-
-        const updatedUser = await db.user.findUnique({
-          where: { id: userId },
-          select: { credits: true },
+        const saved = await saveWorkspaceAndChargeCredits({
+          userId: user.id,
+          workspaceId,
+          title: fileData.title ?? "Workspace",
+          newFileData,
+          cost: improveCost,
+          reason: "improve",
         });
-
-        // ── Final done event ──────────────────────────────────────────────
 
         enqueue(
           sseEvent("done", {
             fileData: newFileData,
             summary: finalSummary || result.outputText,
-            creditsRemaining:
-              updatedUser?.credits ?? user.credits - CREDIT_COST_PER_GENERATION,
+            creditsRemaining: saved.creditsRemaining,
+            creditCost: improveCost,
           })
         );
       } catch (err) {
-        console.error("[improve] error:", err);
-        enqueue(
-          sseEvent("error", {
-            message:
-              err instanceof Error ? err.message : "Something went wrong.",
-          })
-        );
+        if (err instanceof InsufficientCreditsError) {
+          enqueue(
+            sseEvent("error", {
+              message: "Insufficient credits. Please upgrade your plan.",
+            })
+          );
+        } else {
+          console.error("[improve] error:", err);
+          enqueue(
+            sseEvent("error", {
+              message:
+                err instanceof Error
+                  ? err.message
+                  : "Something went wrong. No credits were charged.",
+            })
+          );
+        }
       } finally {
         controller.close();
       }
@@ -245,4 +297,4 @@ RULES:
 }
 
 export const runtime = "nodejs";
-export const maxDuration = 300; // for vercel - 300s on Fluid
+export const maxDuration = 300;

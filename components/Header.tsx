@@ -1,12 +1,10 @@
 import Link from "next/link";
-import { UserButton, SignInButton, Show } from "@clerk/nextjs";
 import Image from "next/image";
 import { Zap, ArrowRight } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { checkUser } from "@/lib/checkUser";
 import { PricingModal } from "@/components/PricingModal";
-import { PLANS } from "@/lib/constants";
-import type { Plan } from "@/types/plans";
+import { GoogleSignInButton, UserMenu } from "@/components/AuthButtons";
 
 export default async function Header() {
   const user = await checkUser();
@@ -21,53 +19,54 @@ export default async function Header() {
             alt="Aether AI "
             width={400}
             height={100}
+            loading="eager"
             className="h-14 w-auto "
           />
         </Link>
 
         {/* Right side */}
         <div className="flex items-center gap-5">
-          <Show when="signed-in">
-            <Link
-              href="/projects"
-              className="text-[13px] font-medium text-white/40 transition-colors hover:text-white/80"
-            >
-              Projects
-            </Link>
+          {user ? (
+            <>
+              <Link
+                href="/projects"
+                className="text-[13px] font-medium text-white/40 transition-colors hover:text-white/80"
+              >
+                Projects
+              </Link>
 
-            {user && (
               <PricingModal>
                 <span className="inline-flex h-8 items-center gap-1.5 rounded-full border border-white/10 bg-white/5 px-3 text-xs text-white/70">
                   <Zap className="h-3 w-3 fill-white/70" />
                   {user.credits} credits
                 </span>
               </PricingModal>
-            )}
 
-            <UserButton />
-          </Show>
+              <UserMenu user={user} />
+            </>
+          ) : (
+            <>
+              <GoogleSignInButton>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="text-[13px] font-medium text-white/50 hover:text-white/90 hover:bg-transparent"
+                >
+                  Sign in
+                </Button>
+              </GoogleSignInButton>
 
-          <Show when="signed-out">
-            <SignInButton mode="modal">
-              <Button
-                variant="ghost"
-                size="sm"
-                className="text-[13px] font-medium text-white/50 hover:text-white/90 hover:bg-transparent"
-              >
-                Sign in
-              </Button>
-            </SignInButton>
-
-            <SignInButton mode="modal">
-              <Button
-                size="sm"
-                className="inline-flex h-8 items-center gap-1.5 rounded-full bg-white px-4 text-[13px] font-semibold text-black hover:bg-white/90 active:scale-95"
-              >
-                Get Started
-                <ArrowRight className="h-3 w-3 opacity-60" />
-              </Button>
-            </SignInButton>
-          </Show>
+              <GoogleSignInButton>
+                <Button
+                  size="sm"
+                  className="inline-flex h-8 items-center gap-1.5 rounded-full bg-white px-4 text-[13px] font-semibold text-black hover:bg-white/90 active:scale-95"
+                >
+                  Get Started
+                  <ArrowRight className="h-3 w-3 opacity-60" />
+                </Button>
+              </GoogleSignInButton>
+            </>
+          )}
         </div>
       </nav>
     </header>

@@ -2,14 +2,16 @@
 
 import { useState, useRef, useEffect } from "react";
 import { useRouter } from "next/navigation";
-import { useAuth, SignInButton } from "@clerk/nextjs";
-import { CheckoutButton } from "@clerk/nextjs/experimental";
+import { useSession } from "@/lib/auth/client";
+import { getCachedUserPlan } from "@/lib/user-plan";
+import { GoogleSignInButton } from "@/components/AuthButtons";
+import { toast } from "sonner";
 import { ArrowRight, Zap, ChevronRight, Check } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { HoleBackground } from "@/components/animate-ui/components/backgrounds/hole";
 import { Badge } from "@/components/ui/badge";
-import { FEATURES, PLACEHOLDERS, STEPS, SUGGESTIONS } from "@/lib/data";
+import { FEATURES, PLACEHOLDERS, STARTER_TEMPLATES, STEPS, SUGGESTIONS } from "@/lib/data";
 import { PRICING_PLANS } from "@/lib/constants";
 import {
   BlueTitle,
@@ -19,7 +21,43 @@ import {
 } from "@/components/reusables";
 
 export default function LandingPage() {
-  const { isSignedIn, has } = useAuth();
+  const { data: session } = useSession();
+  const isSignedIn = Boolean(session?.user);
+  const [userPlan, setUserPlan] = useState<string>("free");
+  const [checkoutPlan, setCheckoutPlan] = useState<string | null>(null);
+
+  const handleCheckout = async (planKey: string) => {
+    if (checkoutPlan) return;
+    setCheckoutPlan(planKey);
+    try {
+      const res = await fetch("/api/checkout", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ planKey }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data?.url) {
+        toast.error(data?.message ?? "Failed to start checkout.");
+        return;
+      }
+      window.location.assign(data.url);
+    } catch {
+      toast.error("Failed to start checkout.");
+    } finally {
+      setCheckoutPlan(null);
+    }
+  };
+
+  useEffect(() => {
+    if (!isSignedIn) return;
+    let active = true;
+    getCachedUserPlan().then((plan) => {
+      if (active) setUserPlan(plan);
+    });
+    return () => {
+      active = false;
+    };
+  }, [isSignedIn]);
   const router = useRouter();
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
@@ -100,6 +138,8 @@ export default function LandingPage() {
             )}
           >
             <textarea
+              id="landing-prompt"
+              name="prompt"
               ref={textareaRef}
               value={prompt}
               onChange={(e) => setPrompt(e.target.value)}
@@ -128,12 +168,18 @@ export default function LandingPage() {
                   <ArrowRight className="h-3.5 w-3.5" />
                 </Button>
               ) : (
-                <SignInButton mode="modal">
+                <GoogleSignInButton
+                  callbackURL={
+                    prompt.trim()
+                      ? `/workspace?prompt=${encodeURIComponent(prompt.trim())}`
+                      : "/workspace"
+                  }
+                >
                   <Button className="h-8 rounded-full bg-white px-5 font-semibold">
                     Generate
                     <ArrowRight className="h-3.5 w-3.5" />
                   </Button>
-                </SignInButton>
+                </GoogleSignInButton>
               )}
             </div>
           </div>
@@ -148,6 +194,53 @@ export default function LandingPage() {
                 {s}
               </button>
             ))}
+          </div>
+
+          <div className="mt-10 text-left">
+            <p className="mb-3 text-center text-[11px] font-medium uppercase tracking-widest text-white/30">
+              Or start from a template
+            </p>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              {STARTER_TEMPLATES.map((tpl) => {
+                const targetUrl = `/workspace?prompt=${encodeURIComponent(tpl.prompt)}`;
+                const cardInner = (
+                  <div className="group flex h-full w-full flex-col justify-between rounded-xl border border-white/8 bg-white/3 p-4 text-left transition-colors hover:border-white/20 hover:bg-white/6">
+                    <div>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-sm font-medium text-white/90 group-hover:text-white">
+                          {tpl.title}
+                        </span>
+                        <span className="rounded-full border border-white/10 bg-white/5 px-2 py-0.5 text-[10px] text-white/50">
+                          {tpl.category}
+                        </span>
+                      </div>
+                      <p className="mt-1.5 text-xs leading-relaxed text-white/40">
+                        {tpl.description}
+                      </p>
+                    </div>
+                    <span className="mt-3 inline-flex items-center gap-1 text-[11px] font-medium text-blue-400/80 group-hover:text-blue-400">
+                      Use template
+                      <ArrowRight className="h-3 w-3" />
+                    </span>
+                  </div>
+                );
+
+                return isSignedIn ? (
+                  <button
+                    key={tpl.title}
+                    type="button"
+                    onClick={() => router.push(targetUrl)}
+                    className="flex h-full w-full cursor-pointer text-left"
+                  >
+                    {cardInner}
+                  </button>
+                ) : (
+                  <GoogleSignInButton key={tpl.title} callbackURL={targetUrl}>
+                    {cardInner}
+                  </GoogleSignInButton>
+                );
+              })}
+            </div>
           </div>
         </div>
 
@@ -167,7 +260,7 @@ export default function LandingPage() {
             </div>
 
             <div className="mx-auto flex h-6 w-64 items-center justify-center rounded-md bg-white/5 px-3">
-              <span className="text-xs text-white/25">forge.app/workspace</span>
+              <span className="text-xs text-white/25">aether-ai.app/workspace</span>
             </div>
           </div>
 
@@ -350,13 +443,7 @@ export default function LandingPage() {
               starter: 1,
               pro: 2,
             };
-            const activePlanKey = isSignedIn
-              ? has?.({ plan: "pro" })
-                ? "pro"
-                : has?.({ plan: "starter" })
-                ? "starter"
-                : "free"
-              : null;
+            const activePlanKey = isSignedIn ? userPlan : null;
 
             const isActive = isSignedIn && activePlanKey === plan.key;
             const isDowngrade =
@@ -460,7 +547,7 @@ export default function LandingPage() {
                         Default plan
                       </Button>
                     ) : (
-                      <SignInButton mode="modal">
+                      <GoogleSignInButton>
                         <Button
                           className="w-full rounded-full text-sm font-semibold border border-white/10 bg-transparent text-white/60 hover:bg-white/6 hover:text-white/90"
                           variant="ghost"
@@ -468,37 +555,29 @@ export default function LandingPage() {
                           Get started free
                           <ArrowRight className="h-3.5 w-3.5" />
                         </Button>
-                      </SignInButton>
+                      </GoogleSignInButton>
                     )
                   ) : isSignedIn ? (
-                    <CheckoutButton
-                      planId={plan.planId}
-                      planPeriod="month"
-                      checkoutProps={{
-                        appearance: {
-                          elements: {
-                            drawerRoot: {
-                              zIndex: 2000,
-                            },
-                          },
-                        },
-                      }}
+                    <Button
+                      onClick={() => handleCheckout(plan.key)}
+                      disabled={checkoutPlan === plan.key}
+                      className={cn(
+                        "w-full rounded-full text-sm font-semibold transition-all",
+                        plan.featured
+                          ? "bg-blue-500 text-white hover:bg-blue-400 active:scale-95"
+                          : "border border-white/10 bg-transparent text-white/60 hover:bg-white/6 hover:text-white/90"
+                      )}
+                      variant="ghost"
                     >
-                      <Button
-                        className={cn(
-                          "w-full rounded-full text-sm font-semibold transition-all",
-                          plan.featured
-                            ? "bg-blue-500 text-white hover:bg-blue-400 active:scale-95"
-                            : "border border-white/10 bg-transparent text-white/60 hover:bg-white/6 hover:text-white/90"
-                        )}
-                        variant="ghost"
-                      >
-                        {isDowngrade ? "Downgrade" : "Get started"}
-                        <ArrowRight className="h-3.5 w-3.5" />
-                      </Button>
-                    </CheckoutButton>
+                      {checkoutPlan === plan.key
+                        ? "Redirecting..."
+                        : isDowngrade
+                        ? "Downgrade"
+                        : "Get started"}
+                      <ArrowRight className="h-3.5 w-3.5" />
+                    </Button>
                   ) : (
-                    <SignInButton mode="modal">
+                    <GoogleSignInButton>
                       <Button
                         className={cn(
                           "w-full rounded-full text-sm font-semibold transition-all",
@@ -511,7 +590,7 @@ export default function LandingPage() {
                         Get started
                         <ArrowRight className="h-3.5 w-3.5" />
                       </Button>
-                    </SignInButton>
+                    </GoogleSignInButton>
                   )}
                 </div>
               </div>
@@ -544,7 +623,7 @@ export default function LandingPage() {
           Upgrade when you&apos;re ready.
         </p>
 
-        <SignInButton mode="modal">
+        <GoogleSignInButton>
           <Button
             size="lg"
             className="relative h-11 rounded-full bg-white px-8"
@@ -552,7 +631,7 @@ export default function LandingPage() {
             Get started free
             <ChevronRight className="h-4 w-4" />
           </Button>
-        </SignInButton>
+        </GoogleSignInButton>
       </section>
 
       <footer className="relative z-10 border-t border-white/7 py-12 mx-auto px-6 flex flex-wrap items-center justify-center text-stone-400">

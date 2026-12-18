@@ -2,10 +2,16 @@
 "use client";
 
 import { useState, useCallback, useRef, useEffect } from "react";
+import { useRouter } from "next/navigation";
+import { MessageSquare, Code2 } from "lucide-react";
 import { ChatPanel } from "./ChatPanel";
 import { CodePanel } from "./CodePanel";
-import { MobileBlocker } from "./MobileBlocker";
-import { MIN_CREDITS_TO_GENERATE } from "@/lib/constants";
+import { cn } from "@/lib/utils";
+import {
+  CREDIT_COSTS,
+  type BuildQuality,
+  type GenerationMode,
+} from "@/lib/constants";
 import { toast } from "sonner";
 import type {
   Message,
@@ -51,6 +57,7 @@ export function WorkspaceClient({
   userId,
   userPlan,
 }: WorkspaceClientProps) {
+  const router = useRouter();
   const [workspaceId, setWorkspaceId] = useState<string | null>(
     workspace?.id ?? null
   );
@@ -62,8 +69,10 @@ export function WorkspaceClient({
   );
   const [credits, setCredits] = useState(userCredits);
   const [isGenerating, setIsGenerating] = useState(false);
+  const [isDeepBuild, setIsDeepBuild] = useState(false);
   const [statusLog, setStatusLog] = useState<StatusStep[]>([]);
   const [isImproving, setIsImproving] = useState(false);
+  const [mobileTab, setMobileTab] = useState<"chat" | "code">("chat");
 
   // AbortController refs — used to cancel in-flight streams
   const generateAbortRef = useRef<AbortController | null>(null);
@@ -105,9 +114,36 @@ export function WorkspaceClient({
   };
 
   const handleGenerate = useCallback(
-    async (prompt: string, imageUrl?: string) => {
+    async (
+      prompt: string,
+      imageUrl?: string,
+      explicitMode?: GenerationMode,
+      requestedQuality?: BuildQuality
+    ) => {
       if (isGenerating) return;
-      if (credits < MIN_CREDITS_TO_GENERATE) return;
+
+      const hasExistingFiles = Boolean(
+        fileDataRef.current?.files &&
+          Object.keys(fileDataRef.current.files).length > 0
+      );
+      const effectiveMode: GenerationMode =
+        explicitMode ?? (hasExistingFiles ? "edit" : "new");
+      const effectiveQuality: BuildQuality =
+        effectiveMode === "new"
+          ? requestedQuality ??
+            (credits >= CREDIT_COSTS.deep ? "deep" : "standard")
+          : "standard";
+      const requiredCredits =
+        effectiveMode === "new" && effectiveQuality === "deep"
+          ? CREDIT_COSTS.deep
+          : CREDIT_COSTS[effectiveMode];
+
+      if (requiredCredits > 0 && credits < requiredCredits) {
+        toast.error(
+          `Not enough credits. This action requires ${requiredCredits} credits.`
+        );
+        return;
+      }
 
       const userMessage: Message = {
         role: "user",
@@ -120,14 +156,32 @@ export function WorkspaceClient({
 
       setMessages((prev) => [...prev, userMessage]);
       setIsGenerating(true);
-      setStatusLog([{ label: "Thinking…", status: "running" }]);
+      setIsDeepBuild(effectiveMode === "new" && effectiveQuality === "deep");
+      setStatusLog([
+        {
+          label:
+            effectiveMode === "fix"
+              ? "Diagnosing error…"
+              : effectiveQuality === "deep"
+              ? "Planning design architecture…"
+              : "Thinking…",
+          status: "running",
+        },
+      ]);
 
       // Create a fresh AbortController for this request
       const abortController = new AbortController();
       generateAbortRef.current = abortController;
 
       try {
-        const conversationHistory = [...currentMessages, userMessage];
+        // Send lightweight history (strip old fileData snapshots to keep payload small)
+        const lightweightHistory = [...currentMessages, userMessage].map(
+          ({ role, content, imageUrl: img }) => ({
+            role,
+            content,
+            ...(img ? { imageUrl: img } : {}),
+          })
+        );
 
         const res = await fetch("/api/gen-ai-code", {
           method: "POST",
@@ -136,17 +190,32 @@ export function WorkspaceClient({
           body: JSON.stringify({
             workspaceId: currentWorkspaceId,
             userId,
-            messages: conversationHistory,
+            messages: lightweightHistory,
             fileData: fileDataRef.current,
+            mode: effectiveMode,
+            quality: effectiveQuality,
           }),
         });
 
         if (res.status === 402) {
+          const errData = await res.json().catch(() => null);
+          toast.error(errData?.message ?? "Insufficient credits.");
           setMessages((prev) => prev.slice(0, -1));
           return;
         }
         if (res.status === 429) {
-          toast.error("Too many requests. Please slow down.");
+          const errData = await res.json().catch(() => null);
+          toast.error(
+            errData?.message ?? "Too many requests. Please slow down."
+          );
+          setMessages((prev) => prev.slice(0, -1));
+          return;
+        }
+        if (res.status === 400) {
+          const errData = await res.json().catch(() => null);
+          toast.error(
+            errData?.message ?? "Invalid request. Please rephrase your prompt."
+          );
           setMessages((prev) => prev.slice(0, -1));
           return;
         }
@@ -166,29 +235,53 @@ export function WorkspaceClient({
 
           for (const line of lines) {
             if (!line.startsWith("data: ")) continue;
+            let event: {
+              type?: string;
+              message?: string;
+              workspaceId?: string;
+              fileData?: FileData;
+              creditsRemaining?: number;
+              creditCost?: number;
+              mode?: GenerationMode;
+              assistantMessage?: string;
+            };
             try {
-              const event = JSON.parse(line.slice(6));
-              if (event.type === "status") {
-                pushStep(event.message);
-              } else if (event.type === "done") {
-                completeSteps();
-                setWorkspaceId(event.workspaceId);
-                setFileData(event.fileData);
+              event = JSON.parse(line.slice(6));
+            } catch {
+              // skip malformed SSE lines
+              continue;
+            }
+
+            if (event.type === "status" && event.message) {
+              pushStep(event.message);
+            } else if (event.type === "done") {
+              completeSteps();
+              if (event.workspaceId) setWorkspaceId(event.workspaceId);
+              if (event.fileData) setFileData(event.fileData);
+              if (typeof event.creditsRemaining === "number") {
                 setCredits(event.creditsRemaining);
-                setMessages((prev) => [
-                  ...prev,
-                  { role: "assistant", content: event.assistantMessage },
-                ]);
+              }
+              if (event.mode === "fix" && event.creditCost === 0) {
+                toast.success("Preview error fixed (0 credits used).");
+              }
+              setMessages((prev) => [
+                ...prev,
+                {
+                  role: "assistant",
+                  content: event.assistantMessage ?? "",
+                  fileData: event.fileData,
+                },
+              ]);
+              if (event.workspaceId) {
                 window.history.replaceState(
                   null,
                   "",
                   `/workspace?id=${event.workspaceId}`
                 );
-              } else if (event.type === "error") {
-                throw new Error(event.message);
               }
-            } catch {
-              // skip malformed SSE lines
+              router.refresh();
+            } else if (event.type === "error") {
+              throw new Error(event.message ?? "Generation failed.");
             }
           }
         }
@@ -198,7 +291,6 @@ export function WorkspaceClient({
           setMessages((prev) => prev.slice(0, -1));
           return;
         }
-        console.error(err);
         toast.error(
           err instanceof Error ? err.message : "Something went wrong."
         );
@@ -206,18 +298,23 @@ export function WorkspaceClient({
       } finally {
         generateAbortRef.current = null;
         setIsGenerating(false);
+        setIsDeepBuild(false);
         setStatusLog([]);
       }
     },
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [credits, isGenerating, userId]
+    [credits, isGenerating, userId, router]
     // fileData intentionally omitted — read via fileDataRef
   );
 
   const handleImprove = useCallback(
     async (userRequest: string) => {
       if (isGenerating || isImproving) return;
-      if (credits < MIN_CREDITS_TO_GENERATE) return;
+      if (credits < CREDIT_COSTS.improve) {
+        toast.error(
+          `Not enough credits. Pro Agent requires ${CREDIT_COSTS.improve} credits.`
+        );
+        return;
+      }
       if (!workspaceIdRef.current) return;
 
       // Read fileData from ref — never stale, never causes recreating this fn
@@ -251,13 +348,19 @@ export function WorkspaceClient({
 
         if (res.status === 403) {
           toast.error(
-            "Upgrade to Starter or Pro to use Improve with Forge Agent."
+            "Upgrade to Pro to use Improve with Aether Pro Agent."
           );
           setMessages((prev) => prev.slice(0, -2));
           return;
         }
         if (res.status === 402) {
-          toast.error("Not enough credits.");
+          const errData = await res.json().catch(() => null);
+          toast.error(errData?.message ?? "Not enough credits.");
+          setMessages((prev) => prev.slice(0, -2));
+          return;
+        }
+        if (res.status === 429) {
+          toast.error("Too many requests. Please slow down.");
           setMessages((prev) => prev.slice(0, -2));
           return;
         }
@@ -283,41 +386,56 @@ export function WorkspaceClient({
 
           for (const line of lines) {
             if (!line.startsWith("data: ")) continue;
+            let event: {
+              type?: string;
+              text?: string;
+              path?: string;
+              code?: string;
+              fileData?: FileData;
+              creditsRemaining?: number;
+              summary?: string;
+              message?: string;
+            };
             try {
-              const event = JSON.parse(line.slice(6));
-
-              if (event.type === "thinking") {
-                // Stream agent reasoning into the placeholder assistant message
-                accumulatedThinking += event.text;
-                setMessages((prev) => {
-                  const updated = [...prev];
-                  updated[updated.length - 1] = {
-                    role: "assistant",
-                    content: accumulatedThinking,
-                  };
-                  return updated;
-                });
-              } else if (event.type === "file_patch") {
-                // Accumulate locally — don't touch state yet
-                localPatches[event.path] = { code: event.code };
-              } else if (event.type === "done") {
-                // Apply all patches at once now that the stream is complete
-                setFileData(event.fileData);
-                setCredits(event.creditsRemaining);
-                // Replace thinking text with clean summary
-                setMessages((prev) => {
-                  const updated = [...prev];
-                  updated[updated.length - 1] = {
-                    role: "assistant",
-                    content: event.summary,
-                  };
-                  return updated;
-                });
-              } else if (event.type === "error") {
-                throw new Error(event.message);
-              }
+              event = JSON.parse(line.slice(6));
             } catch {
               // skip malformed SSE lines
+              continue;
+            }
+
+            if (event.type === "thinking" && event.text) {
+              // Stream agent reasoning into the placeholder assistant message
+              accumulatedThinking += event.text;
+              setMessages((prev) => {
+                const updated = [...prev];
+                updated[updated.length - 1] = {
+                  role: "assistant",
+                  content: accumulatedThinking,
+                };
+                return updated;
+              });
+            } else if (event.type === "file_patch" && event.path && event.code !== undefined) {
+              // Accumulate locally — don't touch state yet
+              localPatches[event.path] = { code: event.code };
+            } else if (event.type === "done") {
+              // Apply all patches at once now that the stream is complete
+              if (event.fileData) setFileData(event.fileData);
+              if (typeof event.creditsRemaining === "number") {
+                setCredits(event.creditsRemaining);
+              }
+              // Replace thinking text with clean summary
+              setMessages((prev) => {
+                const updated = [...prev];
+                updated[updated.length - 1] = {
+                  role: "assistant",
+                  content: event.summary ?? "",
+                  fileData: event.fileData,
+                };
+                return updated;
+              });
+              router.refresh();
+            } else if (event.type === "error") {
+              throw new Error(event.message ?? "Improve failed.");
             }
           }
         }
@@ -335,8 +453,7 @@ export function WorkspaceClient({
       }
     },
     // fileData intentionally omitted — read via fileDataRef above
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [credits, isGenerating, isImproving, userId]
+    [credits, isGenerating, isImproving, userId, router]
   );
 
   // Cancel whichever stream is currently in-flight
@@ -349,45 +466,98 @@ export function WorkspaceClient({
     setFileData(patches);
   }, []);
 
+  const handleRestoreVersion = useCallback((snapshot: FileData) => {
+    setFileData(snapshot);
+    toast.success("Restored version to preview.");
+  }, []);
+
   return (
-    <>
-      {/* Mobile blocker — visible only on small screens */}
-      <div className="md:hidden">
-        <MobileBlocker />
+    <div className="flex h-[calc(100vh-4rem)] flex-col overflow-hidden bg-[#0a0a0a]">
+      {/* Mobile tab bar — visible only on small screens */}
+      <div className="flex shrink-0 gap-2 border-b border-white/8 bg-[#0d0d0d] px-3 py-2 md:hidden">
+        <button
+          type="button"
+          onClick={() => setMobileTab("chat")}
+          className={cn(
+            "flex flex-1 items-center justify-center gap-1.5 rounded-lg py-1.5 text-xs font-medium transition-colors",
+            mobileTab === "chat"
+              ? "bg-white/10 text-white"
+              : "text-white/45 hover:text-white/75"
+          )}
+        >
+          <MessageSquare className="h-3.5 w-3.5" />
+          Chat
+        </button>
+        <button
+          type="button"
+          onClick={() => setMobileTab("code")}
+          className={cn(
+            "flex flex-1 items-center justify-center gap-1.5 rounded-lg py-1.5 text-xs font-medium transition-colors",
+            mobileTab === "code"
+              ? "bg-white/10 text-white"
+              : "text-white/45 hover:text-white/75"
+          )}
+        >
+          <Code2 className="h-3.5 w-3.5" />
+          Preview & Code
+        </button>
       </div>
 
-      {/* Workspace — visible only on md+ screens */}
-      <div className="hidden md:flex h-[calc(100vh-3.5rem)] overflow-hidden bg-[#0a0a0a]">
-        <ChatPanel
-          isImproving={isImproving}
-          messages={messages}
-          isGenerating={isGenerating}
-          statusLog={statusLog}
-          credits={credits}
-          initialPrompt={initialPrompt}
-          onGenerate={handleGenerate}
-          onStop={handleStop}
-          userId={userId}
-          workspaceId={workspaceId}
-          appTitle={fileData?.title ?? workspace?.title ?? null}
-        />
-        <div className="w-px shrink-0 bg-white/6" />
-        <CodePanel
-          fileData={fileData}
-          isGenerating={isGenerating}
-          statusLog={statusLog}
-          onImprove={handleImprove}
-          onFixError={(error) =>
-            handleGenerate(
-              `There is an error in the preview:\n\n\`\`\`\n${error}\n\`\`\`\n\nPlease fix it.`
-            )
-          }
-          onFilePatch={handleFilePatch}
-          appTitle={fileData?.title ?? workspace?.title ?? null}
-          isImproving={isImproving}
-          isProUser={userPlan === "pro"}
-        />
+      {/* Single-mounted workspace panels — prevents duplicate effects and API calls */}
+      <div className="flex min-h-0 flex-1 overflow-hidden">
+        <div
+          className={cn(
+            "min-h-0",
+            mobileTab === "chat" ? "flex flex-1 md:flex-initial" : "hidden md:flex"
+          )}
+        >
+          <ChatPanel
+            isImproving={isImproving}
+            messages={messages}
+            isGenerating={isGenerating}
+            statusLog={statusLog}
+            credits={credits}
+            hasExistingApp={Boolean(
+              fileData?.files && Object.keys(fileData.files).length > 0
+            )}
+            initialPrompt={initialPrompt}
+            onGenerate={handleGenerate}
+            onStop={handleStop}
+            onRestoreVersion={handleRestoreVersion}
+            userId={userId}
+            workspaceId={workspaceId}
+            appTitle={fileData?.title ?? workspace?.title ?? null}
+          />
+        </div>
+
+        <div className="hidden w-px shrink-0 bg-white/6 md:block" />
+
+        <div
+          className={cn(
+            "min-h-0 min-w-0 flex-1",
+            mobileTab === "code" ? "flex" : "hidden md:flex"
+          )}
+        >
+          <CodePanel
+            fileData={fileData}
+            isGenerating={isGenerating}
+            isDeepBuild={isDeepBuild}
+            statusLog={statusLog}
+            onImprove={handleImprove}
+            onFixError={(error) =>
+              handleGenerate(
+                `There is an error in the preview:\n\n\`\`\`\n${error}\n\`\`\`\n\nPlease fix it.`,
+                undefined,
+                "fix"
+              )
+            }
+            onFilePatch={handleFilePatch}
+            appTitle={fileData?.title ?? workspace?.title ?? null}
+            isImproving={isImproving}
+            isProUser={userPlan === "pro"}
+          />
+        </div>
       </div>
-    </>
+    </div>
   );
 }

@@ -13,17 +13,33 @@ datasource db {
 }
 
 model User {
-  id        String   @id @default(cuid())
-  clerkId   String   @unique
-  name      String
-  email     String   @unique
-  imageUrl  String   @default("")
-  credits   Int      @default(10)       // starts at free tier allocation
-  plan      String   @default("free")
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  id             String   @id @default(cuid())
+  authId         String   @unique
+  name           String
+  email          String   @unique
+  imageUrl       String   @default("")
+  credits        Int      @default(100)      // starts at free tier allocation (10x scale)
+  creditsResetAt DateTime @default(now())
+  plan           String   @default("free")
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
 
-  workspaces Workspace[]
+  workspaces         Workspace[]
+  creditTransactions CreditTransaction[]
+}
+
+model CreditTransaction {
+  id          String   @id @default(cuid())
+  userId      String
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  amount      Int      // negative = spend, positive = grant/refund
+  reason      String   // generate | edit | fix | improve | plan_grant | plan_reset | refund
+  workspaceId String?
+  tokens      Int?
+  externalId  String?  @unique // Polar order/event id for idempotency
+  createdAt   DateTime @default(now())
+
+  @@index([userId, createdAt])
 }
 
 model Workspace {

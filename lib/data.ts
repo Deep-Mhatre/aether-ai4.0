@@ -9,6 +9,37 @@ export const SUGGESTIONS = [
   "A pomodoro timer with tasks",
 ];
 
+export const STARTER_TEMPLATES = [
+  {
+    title: "SaaS Analytics Dashboard",
+    category: "Dashboard",
+    description: "MRR charts, cohort metrics, recent transactions, and dark sidebar.",
+    prompt:
+      "Build a modern dark-mode SaaS analytics dashboard with a collapsible sidebar, KPI cards (MRR, Active Users, Churn), interactive revenue chart, and a recent customer activity table.",
+  },
+  {
+    title: "Kanban Task Board",
+    category: "Productivity",
+    description: "Drag-and-drop columns, priority tags, due dates, and quick task creation.",
+    prompt:
+      "Build a sleek Kanban task board with Todo, In Progress, and Done columns, drag-and-drop cards, priority badges, search filter, and a modal to add or edit tasks.",
+  },
+  {
+    title: "AI Chat & Prompt Studio",
+    category: "AI App",
+    description: "Prompt presets, conversation sidebar, markdown responses, and copy actions.",
+    prompt:
+      "Build an AI Chat & Prompt Studio interface with a conversation history sidebar, prompt preset pills, rich message thread, and model selector.",
+  },
+  {
+    title: "Waitlist & Product Launch",
+    category: "Landing Page",
+    description: "Hero section, feature bento grid, interactive pricing toggle, and email signup.",
+    prompt:
+      "Build a high-converting product launch landing page with an animated hero, email waitlist signup with instant confirmation, bento feature grid, and monthly/annual pricing toggle.",
+  },
+];
+
 export const FEATURES = [
   {
     icon: Zap,

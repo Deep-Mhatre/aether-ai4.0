@@ -20,12 +20,26 @@ import {
   Bot,
   Loader2,
   ArrowUp,
+  GitBranch,
+  Monitor,
+  Tablet,
+  Smartphone,
 } from "lucide-react";
 import { RingLoader } from "react-spinners";
 import JSZip from "jszip";
+import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { PricingModal } from "@/components/PricingModal";
+import { BASE_DEPENDENCIES, CREDIT_COSTS } from "@/lib/constants";
+import { cn } from "@/lib/utils";
 import type { FileData, StatusStep } from "@/types/workspace";
 
 // ─── Placeholder ──────────────────────────────────────────────────────────────
@@ -52,37 +66,21 @@ const PLACEHOLDER_FILES = {
   },
 };
 
-// ─── Base dependencies ────────────────────────────────────────────────────────
-
-const BASE_DEPENDENCIES: Record<string, string> = {
-  "react-is": "latest",
-  "react-router-dom": "latest",
-  "lucide-react": "latest",
-  recharts: "latest",
-  "date-fns": "latest",
-  "framer-motion": "latest",
-  "react-hook-form": "latest",
-  "@hookform/resolvers": "latest",
-  zod: "latest",
-  "@radix-ui/react-dialog": "latest",
-  "@radix-ui/react-dropdown-menu": "latest",
-  "@radix-ui/react-tabs": "latest",
-  "@radix-ui/react-tooltip": "latest",
-  "@radix-ui/react-accordion": "latest",
-  "@radix-ui/react-select": "latest",
-  axios: "latest",
-  clsx: "latest",
-  "class-variance-authority": "latest",
-  "tailwind-merge": "latest",
-};
-
 // ─── Types ────────────────────────────────────────────────────────────────────
 
 type ActiveTab = "preview" | "code";
+type ViewportSize = "desktop" | "tablet" | "mobile";
+
+const VIEWPORT_WIDTHS: Record<ViewportSize, string> = {
+  desktop: "100%",
+  tablet: "768px",
+  mobile: "375px",
+};
 
 interface CodePanelProps {
   fileData: FileData | null;
   isGenerating: boolean;
+  isDeepBuild?: boolean;
   statusLog: StatusStep[];
   onImprove: (userRequest: string) => Promise<void>;
   onFixError: (error: string) => Promise<void>;
@@ -99,6 +97,7 @@ interface CodePanelProps {
 
 function SandpackInner({
   isGenerating,
+  isDeepBuild,
   statusLog,
   activeTab,
   setActiveTab,
@@ -110,6 +109,7 @@ function SandpackInner({
   isProUser,
 }: {
   isGenerating: boolean;
+  isDeepBuild?: boolean;
   statusLog: StatusStep[];
   activeTab: ActiveTab;
   setActiveTab: (t: ActiveTab) => void;
@@ -122,7 +122,43 @@ function SandpackInner({
 }) {
   const { sandpack, listen } = useSandpack();
   const [previewError, setPreviewError] = useState<string | null>(null);
+  const [viewport, setViewport] = useState<ViewportSize>("desktop");
   const [isExporting, setIsExporting] = useState(false);
+  const [ghOpen, setGhOpen] = useState(false);
+  const [ghRepoName, setGhRepoName] = useState("");
+  const [ghToken, setGhToken] = useState("");
+  const [isPushingGh, setIsPushingGh] = useState(false);
+
+  const handleGitHubExport = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!fileData || isPushingGh) return;
+    setIsPushingGh(true);
+    try {
+      const res = await fetch("/api/export-github", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          repoName: ghRepoName || appTitle || "aether-app",
+          token: ghToken,
+          appTitle,
+          fileData,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data?.url) {
+        toast.error(data?.message ?? "GitHub export failed.");
+        return;
+      }
+      toast.success("Exported to GitHub!");
+      setGhOpen(false);
+      setGhToken("");
+      window.open(data.url, "_blank", "noopener,noreferrer");
+    } catch {
+      toast.error("GitHub export failed.");
+    } finally {
+      setIsPushingGh(false);
+    }
+  };
   const [improveInput, setImproveInput] = useState("");
   const [showImproveInput, setShowImproveInput] = useState(false);
   const unsubscribeRef = useRef<(() => void) | null>(null);
@@ -297,19 +333,49 @@ root.render(<React.StrictMode><App /></React.StrictMode>);`
     >
       {/* Tabs + Actions bar */}
       <div className="flex items-center justify-between border-b border-white/6 px-2">
-        <TabsList
-          variant="line"
-          className="h-auto gap-0 rounded-none bg-transparent p-0"
-        >
-          <TabsTrigger className="border-b-2 pt-2" value="code">
-            <Code2 className="h-3.5 w-3.5" />
-            Code
-          </TabsTrigger>
-          <TabsTrigger className="border-b-2 pt-2" value="preview">
-            <Eye className="h-3.5 w-3.5" />
-            Preview
-          </TabsTrigger>
-        </TabsList>
+        <div className="flex items-center gap-3">
+          <TabsList
+            variant="line"
+            className="h-auto gap-0 rounded-none bg-transparent p-0"
+          >
+            <TabsTrigger className="border-b-2 pt-2" value="code">
+              <Code2 className="h-3.5 w-3.5" />
+              Code
+            </TabsTrigger>
+            <TabsTrigger className="border-b-2 pt-2" value="preview">
+              <Eye className="h-3.5 w-3.5" />
+              Preview
+            </TabsTrigger>
+          </TabsList>
+
+          {/* Responsive device viewport switcher */}
+          {activeTab === "preview" && (
+            <div className="hidden items-center gap-0.5 rounded-lg border border-white/8 bg-white/3 p-0.5 sm:flex">
+              {(
+                [
+                  { id: "desktop", label: "Desktop (100%)", Icon: Monitor },
+                  { id: "tablet", label: "Tablet (768px)", Icon: Tablet },
+                  { id: "mobile", label: "Mobile (375px)", Icon: Smartphone },
+                ] as const
+              ).map(({ id, label, Icon }) => (
+                <button
+                  key={id}
+                  type="button"
+                  title={label}
+                  onClick={() => setViewport(id)}
+                  className={cn(
+                    "flex h-6 w-6 items-center justify-center rounded-md transition-colors",
+                    viewport === id
+                      ? "bg-white/15 text-white"
+                      : "text-white/40 hover:text-white/75"
+                  )}
+                >
+                  <Icon className="h-3.5 w-3.5" />
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
 
         <div className="flex items-center gap-1.5">
           {/* ── Improve button ── */}
@@ -359,7 +425,7 @@ root.render(<React.StrictMode><App /></React.StrictMode>);`
                 </span>
                 {!isImproving && (
                   <span className="rounded-sm bg-violet-500/30 px-1 py-0.5 text-[10px] font-semibold leading-none text-violet-300">
-                    PRO
+                    PRO · {CREDIT_COSTS.improve}cr
                   </span>
                 )}
               </button>
@@ -381,6 +447,16 @@ root.render(<React.StrictMode><App /></React.StrictMode>);`
 
           <Button
             variant="ghost"
+            onClick={() => setGhOpen(true)}
+            disabled={!fileData}
+            title="Export to GitHub"
+          >
+            <GitBranch className="h-3.5 w-3.5" />
+            GitHub
+          </Button>
+
+          <Button
+            variant="ghost"
             onClick={handleExportZip}
             disabled={isExporting || !fileData}
           >
@@ -394,6 +470,56 @@ root.render(<React.StrictMode><App /></React.StrictMode>);`
         </div>
       </div>
 
+      <Dialog open={ghOpen} onOpenChange={setGhOpen}>
+        <DialogContent className="border-white/10 bg-[#0f0f0f] text-white sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle className="text-base font-semibold">
+              Export to GitHub
+            </DialogTitle>
+            <DialogDescription className="text-xs text-white/45">
+              Creates a new repository and pushes your generated files. Requires
+              a GitHub Personal Access Token with <code>repo</code> scope.
+            </DialogDescription>
+          </DialogHeader>
+          <form onSubmit={handleGitHubExport} className="space-y-3 pt-2">
+            <input
+              type="text"
+              placeholder={appTitle || "my-aether-app"}
+              value={ghRepoName}
+              onChange={(e) => setGhRepoName(e.target.value)}
+              className="w-full rounded-lg border border-white/10 bg-white/5 px-3 py-2 text-sm text-white placeholder:text-white/30 focus:border-white/25 focus:outline-none"
+            />
+            <input
+              type="password"
+              required
+              placeholder="GitHub Personal Access Token (ghp_...)"
+              value={ghToken}
+              onChange={(e) => setGhToken(e.target.value)}
+              className="w-full rounded-lg border border-white/10 bg-white/5 px-3 py-2 text-sm text-white placeholder:text-white/30 focus:border-white/25 focus:outline-none"
+            />
+            <div className="flex justify-end gap-2 pt-1">
+              <Button
+                type="button"
+                variant="ghost"
+                onClick={() => setGhOpen(false)}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="submit"
+                disabled={isPushingGh || !ghToken.trim()}
+                className="rounded-full bg-white text-black hover:bg-white/90"
+              >
+                {isPushingGh && (
+                  <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+                )}
+                Create & Push
+              </Button>
+            </div>
+          </form>
+        </DialogContent>
+      </Dialog>
+
       {/* Content area */}
       <div className="relative flex-1 overflow-hidden h-full">
         {(isGenerating || isImproving) && (
@@ -403,8 +529,10 @@ root.render(<React.StrictMode><App /></React.StrictMode>);`
               <p className="text-sm font-medium text-white/60">
                 {isImproving ? "Improving with Cline AI…" : currentStepLabel}
               </p>
-              <p className="text-xs text-white/20">
-                This usually takes 10–20 seconds
+              <p className="text-xs text-white/25">
+                {isDeepBuild
+                  ? "Deep build with 21st.dev references & UI polish (~1–3 min)"
+                  : "This usually takes 10–25 seconds"}
               </p>
             </div>
           </div>
@@ -421,12 +549,25 @@ root.render(<React.StrictMode><App /></React.StrictMode>);`
           <TabsContent
             value="preview"
             keepMounted
-            className="mt-0 h-full w-full"
+            className="mt-0 flex h-full w-full justify-center overflow-auto bg-[#0b0b0c]"
           >
-            <SandpackPreview
-              style={{ height: "89%" }}
-              showOpenInCodeSandbox={false}
-            />
+            <div
+              style={{
+                width: VIEWPORT_WIDTHS[viewport],
+                maxWidth: "100%",
+                height: "89%",
+              }}
+              className={cn(
+                "transition-all duration-200",
+                viewport !== "desktop" &&
+                  "my-3 overflow-hidden rounded-2xl border border-white/15 shadow-2xl"
+              )}
+            >
+              <SandpackPreview
+                style={{ height: "100%", width: "100%" }}
+                showOpenInCodeSandbox={false}
+              />
+            </div>
           </TabsContent>
 
           <TabsContent
@@ -474,7 +615,7 @@ root.render(<React.StrictMode><App /></React.StrictMode>);`
                 variant="destructive"
               >
                 <Bot className="h-3 w-3" />
-                Fix with AI
+                Fix with AI (Free)
               </Button>
             </div>
           </div>
@@ -488,10 +629,10 @@ root.render(<React.StrictMode><App /></React.StrictMode>);`
 export function CodePanel({
   fileData,
   isGenerating,
+  isDeepBuild,
   statusLog,
   onImprove,
   onFixError,
-  onFilePatch: _onFilePatch,
   appTitle,
   isImproving,
   isProUser,
@@ -529,6 +670,7 @@ export function CodePanel({
       >
         <SandpackInner
           isGenerating={isGenerating}
+          isDeepBuild={isDeepBuild}
           statusLog={statusLog}
           activeTab={activeTab}
           setActiveTab={setActiveTab}
