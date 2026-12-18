@@ -5,11 +5,11 @@ import { PLANS } from "./constants";
 const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
 
 export const checkUser = async () => {
-  const { data: session } = await auth.getSession();
-  const sessionUser = session?.user;
-  if (!sessionUser) return null;
-
   try {
+    const { data: session } = await auth.getSession();
+    const sessionUser = session?.user;
+    if (!sessionUser) return null;
+
     const existing = await db.user.findUnique({
       where: { authId: sessionUser.id },
     });
@@ -73,6 +73,14 @@ export const checkUser = async () => {
       return created;
     });
   } catch (error) {
+    if (
+      error &&
+      typeof error === "object" &&
+      "digest" in error &&
+      (error as { digest?: string }).digest === "DYNAMIC_SERVER_USAGE"
+    ) {
+      throw error;
+    }
     console.error("checkUser error:", error);
     return null;
   }

@@ -18,20 +18,28 @@ const aj = arcjet({
   ],
 });
 
-const neonAuthMiddleware = auth.middleware({
-  loginUrl: "/sign-in",
-  publicRoutes: [
-    "/",
-    "/sign-in",
-    "/sign-up",
-    "/api/gen-ai-code",
-    "/api/improve",
-    "/api/user",
-    "/api/checkout",
-    "/api/webhooks/polar",
-    "/api/export-github",
-  ],
-});
+type MiddlewareFn = (req: NextRequest, event: unknown) => Promise<NextResponse>;
+let cachedNeonAuthMiddleware: MiddlewareFn | null = null;
+
+function getNeonAuthMiddleware(): MiddlewareFn {
+  if (!cachedNeonAuthMiddleware) {
+    cachedNeonAuthMiddleware = auth.middleware({
+      loginUrl: "/sign-in",
+      publicRoutes: [
+        "/",
+        "/sign-in",
+        "/sign-up",
+        "/api/gen-ai-code",
+        "/api/improve",
+        "/api/user",
+        "/api/checkout",
+        "/api/webhooks/polar",
+        "/api/export-github",
+      ],
+    }) as MiddlewareFn;
+  }
+  return cachedNeonAuthMiddleware;
+}
 
 export default async function proxy(req: NextRequest, event: unknown) {
   const { pathname } = req.nextUrl;
@@ -43,10 +51,7 @@ export default async function proxy(req: NextRequest, event: unknown) {
     }
   }
 
-  return (neonAuthMiddleware as (req: NextRequest, event: unknown) => Promise<NextResponse>)(
-    req,
-    event
-  );
+  return getNeonAuthMiddleware()(req, event);
 }
 
 export const config = {
