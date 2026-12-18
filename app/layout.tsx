@@ -18,6 +18,8 @@ const dmSans = DM_Sans({
   variable: "--font-sans",
 });
 
+export const dynamic = "force-dynamic";
+
 export const metadata: Metadata = {
   title: "Aether AI - AI App Builder",
   description: "",
